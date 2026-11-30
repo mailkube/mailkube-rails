@@ -126,7 +126,7 @@ any other delivery method.
 
 ## Webhooks
 
-You write the route. A mountable engine would force a path on your application and drag generator
+You write the routes. A mountable engine would force a path on your application and drag generator
 machinery along for one endpoint, so this gem ships the controller and lets you mount it where you
 want:
 
@@ -140,14 +140,27 @@ Rails.application.config.mailkube.webhook_secret = ENV.fetch("MAILKUBE_WEBHOOK_S
 require "mailkube/rails/webhooks_controller"
 
 Rails.application.routes.draw do
+  get "/webhooks/mailkube",
+      to: Mailkube::Rails::WebhooksController.action(:handshake)
   post "/webhooks/mailkube",
        to: Mailkube::Rails::WebhooksController.action(:create)
 end
 ```
 
-The `require` is needed and the `.action(:create)` form is deliberate: a gem's `lib/` is on the load
+The `require` is needed and the `.action(...)` form is deliberate: a gem's `lib/` is on the load
 path but is not an autoload path, so the `"controller#action"` string form would name a constant
 Zeitwerk has never been told about.
+
+The `GET` route is the registration handshake, and the controller answers it. mailkube keeps an
+endpoint URL only after `GET <url>?hub.mode=subscribe&hub.challenge=<token>` answers `200` with the
+token as the body, so both routes take the same path. The handshake reads no secret, which lets it
+succeed before mailkube has shown you one. Register the URL exactly as it is routed, scheme and
+trailing slash included: mailkube follows no redirect, so a URL that redirects (to HTTPS, to
+another host, to a login page) is refused at registration.
+
+If you drew a `GET` route of your own from an earlier version of these docs, replace it with the
+line above. Until you do, Rails answers the probe with whichever `GET` route is drawn first, and both
+apply the same rule.
 
 Deliveries are verified against the **raw** request body and published as one notification:
 
@@ -175,6 +188,12 @@ your configuration is broken. CSRF is skipped on this controller because a machi
 cannot present a token; the signature is what authenticates the request, and it is strictly
 stronger. Any middleware that decodes and re-encodes the request body breaks verification: it no
 longer covers the bytes that were signed.
+
+Both routes must stay open to a caller with no session. The controller subclasses
+`ActionController::Base` rather than your `ApplicationController`, so your authentication filters
+and browser checks do not apply to it. Keep anything that challenges or redirects an anonymous
+request (a constraint, a Rack middleware, HTTP basic auth in front of a staging host) off this path,
+or the probe and every delivery after it are refused.
 
 ## Extending this gem
 

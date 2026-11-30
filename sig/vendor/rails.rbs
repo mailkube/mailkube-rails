@@ -55,6 +55,7 @@ module ActionController
 
     def request: () -> untyped
     def head: (Symbol | Integer, **untyped) -> void
+    def render: (**untyped) -> untyped
   end
 end
 

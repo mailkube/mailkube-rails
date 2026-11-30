@@ -6,21 +6,25 @@ require_relative "config"
 
 module Mailkube
   module Rails
-    # The inbound entry point: verify a delivery, then publish it.
+    # The inbound entry point: answer the registration handshake, verify a delivery, then publish it.
     #
-    # This file is **not** required by `lib/mailkube/rails.rb`. It is reached through the route an
+    # This file is **not** required by `lib/mailkube/rails.rb`. It is reached through the routes an
     # application writes, so a worker that only sends mail never loads ActionController.
     #
     # ## No engine, deliberately
     #
     # A mountable engine would force a path on every host application and drag `isolate_namespace`
-    # plus generator machinery along for one endpoint. Consumers write two lines instead, which
+    # plus generator machinery along for one endpoint. Consumers write three lines instead, which
     # also means they choose the path, the constraints and the middleware:
     #
     #     require "mailkube/rails/webhooks_controller"
+    #     get "/webhooks/mailkube", to: Mailkube::Rails::WebhooksController.action(:handshake)
     #     post "/webhooks/mailkube", to: Mailkube::Rails::WebhooksController.action(:create)
     #
-    # The `.action(:create)` form rather than the `"controller#action"` string: a gem's `lib/` is
+    # Both routes name the same path: mailkube probes the URL it was given with a GET and follows
+    # no redirect, so the handshake cannot live anywhere else.
+    #
+    # The `.action(...)` form rather than the `"controller#action"` string: a gem's `lib/` is
     # on `$LOAD_PATH` but is not an autoload path, so the string form would resolve to a constant
     # Zeitwerk has never been told about and raise at the first request. The explicit `require` is
     # what makes the constant exist, and is the reason this file can stay off the boot path.
@@ -36,11 +40,34 @@ module Mailkube
       # The notification this controller publishes on a verified delivery.
       NOTIFICATION = "webhook.mailkube"
 
+      # The longest `hub.challenge` the handshake echoes. mailkube sends 32 hex characters.
+      MAX_CHALLENGE_LENGTH = 256
+
       # A webhook POST is machine-to-machine and cannot carry a CSRF token, so the check is skipped
       # rather than left to reject every delivery. The signature is what authenticates the request,
       # and it is strictly stronger: CSRF protection proves a browser session, while the HMAC
-      # proves the sender holds the endpoint secret.
+      # proves the sender holds the endpoint secret. The skip names no action, so it covers the
+      # handshake too, which a GET would pass in any case.
+      #
+      # This class subclasses `ActionController::Base`, never the host's `ApplicationController`,
+      # so the host's authentication filters and browser checks do not reach either action.
       skip_forgery_protection
+
+      # Answer mailkube's registration handshake.
+      #
+      # mailkube keeps an endpoint URL only after `GET <url>?hub.mode=subscribe&hub.challenge=<token>`
+      # answers 200 with the token as the body. No signing secret is read: mailkube shows the secret
+      # only after registration succeeds, so the probe has to be answered before one can exist.
+      #
+      # Answers 200 with the challenge as `text/plain`, and 400 with `bad handshake` otherwise.
+      #
+      # @return [void]
+      def handshake
+        challenge = subscribe_challenge(request.query_parameters)
+        return render(plain: "bad handshake", status: :bad_request) if challenge.nil?
+
+        render plain: challenge
+      end
 
       # Receive one webhook delivery.
       #
@@ -67,6 +94,21 @@ module Mailkube
       end
 
       private
+
+      # The challenge to echo, or nil when the query is not a well-formed subscribe handshake.
+      #
+      # The one definition of the handshake rule: mode `subscribe` and a challenge of 1 to
+      # {MAX_CHALLENGE_LENGTH} characters. A challenge sent as a list or a nested hash is refused
+      # rather than stringified and echoed.
+      #
+      # @param query [Hash{String => Object}] the parsed query string.
+      # @return [String, nil] the challenge, or nil.
+      def subscribe_challenge(query)
+        challenge = query["hub.challenge"]
+        return nil unless query["hub.mode"] == "subscribe" && challenge.is_a?(String)
+
+        challenge.length.between?(1, MAX_CHALLENGE_LENGTH) ? challenge : nil
+      end
 
       # The freshness window, as a splattable hash, or empty to accept the SDK's default.
       #

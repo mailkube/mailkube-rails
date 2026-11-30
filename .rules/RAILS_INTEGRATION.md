@@ -14,7 +14,7 @@ those rules land in Rails, and records the places this gem deviates.
 | `lib/mailkube/rails/config.rb` | **the one config module**: Rails settings → SDK keywords, and the User-Agent suffix |
 | `lib/mailkube/rails/payload.rb` | **the one payload module**: a `Mail::Message` → SDK send keywords |
 | `lib/mailkube/rails/delivery_method.rb` | the outbound entry point, and error translation |
-| `lib/mailkube/rails/webhooks_controller.rb` | the inbound entry point |
+| `lib/mailkube/rails/webhooks_controller.rb` | the inbound entry point: the registration handshake and the delivery |
 | `lib/mailkube/rails/errors.rb` | the error type consumers name in `retry_on` |
 
 Nothing else may build a client or map a message. If a new entry point needs either, it calls these.
@@ -104,12 +104,24 @@ Custom headers are every field whose downcased name is not in `RESERVED_HEADERS`
 filter the mapping re-sends `Content-Type: multipart/alternative` as a custom header, describing a
 MIME document that is never transmitted.
 
-## Consumers write the webhook route
+## Consumers write the webhook routes
 
 Unlike the Laravel integration, which registers a route from its service provider, this gem does
 not. A mountable engine would force a path on every host application and drag `isolate_namespace`
-plus generator machinery along for one endpoint; consumers write two lines and choose the path, the
-constraints and the middleware themselves.
+plus generator machinery along for one endpoint; consumers write a `require` and two route lines,
+and choose the path, the constraints and the middleware themselves:
+
+```ruby
+get "/webhooks/mailkube", to: Mailkube::Rails::WebhooksController.action(:handshake)
+post "/webhooks/mailkube", to: Mailkube::Rails::WebhooksController.action(:create)
+```
+
+Two lines naming two actions, rather than a helper that draws both. Rails routes by verb, so one
+line per verb is what a reader of `config/routes.rb` expects, and a helper would be a new public
+method taking the routing mapper, with a signature to keep, for the saving of one line. Leaving out
+the `GET` line fails loudly: registration is refused on the spot, so nobody ends up with an endpoint
+that half works. The `create` line is unchanged, so an application drawn before the handshake
+existed keeps receiving deliveries.
 
 `webhooks_controller.rb` is therefore **not required from `lib/mailkube/rails.rb`**. It subclasses
 `ActionController::Base`, and a worker process that only sends mail should not be made to load
@@ -129,6 +141,42 @@ That controller holds three details, and the first and the third are each a bug 
 3. **A missing secret answers 500, not 4xx.** The sender is behaving correctly and the fault is
    entirely local, so it must read as an outage and the platform must keep retrying. A 4xx would
    make the platform discard deliveries that arrive while the secret is unset.
+
+## The registration handshake
+
+`WebhooksController#handshake` is the contract's handshake. The rule lives once, in
+`subscribe_challenge`: `hub.mode` is `subscribe` and `hub.challenge` is a String of 1 to
+`MAX_CHALLENGE_LENGTH` (256) characters. It answers `200` with the challenge through
+`render plain:`, and `400` with `bad handshake` otherwise, both as `text/plain`. This matches
+`MailkubeChallengeMixin.get` in the Django integration case for case; the one difference is the
+`400`'s content type, which Django leaves as `text/html` and which nothing reads.
+
+Three details matter:
+
+1. **The query is read from `request.query_parameters`, not `params`.** Rack keeps the dotted names
+   (`"hub.mode"`), and the query string is what mailkube sends; `params` would also merge path
+   parameters a host route might declare.
+2. **A challenge that is not a String is refused.** `hub.challenge[]=x` parses to an Array, and
+   echoing its `to_s` would answer `200` with a body mailkube never sent.
+3. **No secret is read.** `handshake` never calls `Config.webhook_secret`, and a spec fails if it
+   does: mailkube shows the secret only after registration succeeds.
+
+## The unauthenticated caller
+
+The probe and every delivery arrive with no session, and mailkube follows no redirect, so nothing
+on this path may challenge an anonymous request:
+
+- **CSRF.** `skip_forgery_protection` names no action, so it covers `handshake` as well as
+  `create`. A `GET` is never CSRF-checked in any case; the skip is what keeps the `POST` open.
+  `spec/spec_helper.rb` installs `protect_from_forgery with: :exception` on
+  `ActionController::Base` through the same `on_load` hook actionpack's own initializer uses, so
+  the spec that enables forgery protection proves the skip rather than an absent check.
+- **Host authentication.** The controller subclasses `::ActionController::Base`, never the host's
+  `ApplicationController`, so its `before_action` filters (a login requirement, `allow_browser`)
+  do not apply. Do not change the superclass to reach a host feature.
+- **What this gem cannot reach.** A Rack middleware, a route constraint or a proxy in front of the
+  application belongs to the host. The README tells consumers to keep those off the path; that is
+  the whole of this gem's part in it.
 
 ## `ActiveSupport::Notifications`, not a bespoke callback
 
