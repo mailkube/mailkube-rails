@@ -17,6 +17,14 @@ require "action_controller"
 require "action_mailer"
 
 require "mailkube/rails"
+
+# A host application turns forgery protection on for `ActionController::Base` through actionpack's
+# own initializer (`action_controller.request_forgery_protection`), which registers this same hook.
+# It is installed before the controller is required, so the controller inherits the callback as it
+# does in a host application, and the spec that enables forgery protection proves the skip rather
+# than a check that was never installed.
+ActiveSupport.on_load(:action_controller_base) { protect_from_forgery with: :exception }
+
 require "mailkube/rails/webhooks_controller"
 
 # Helpers shared by the whole suite.
