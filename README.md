@@ -132,7 +132,8 @@ want:
 
 ```ruby
 # config/initializers/mailkube.rb
-Rails.application.config.mailkube.webhook_secret = ENV.fetch("MAILKUBE_WEBHOOK_SECRET")
+# nil until you register the endpoint and mailkube shows the secret; deliveries get a 500 until then
+Rails.application.config.mailkube.webhook_secret = ENV["MAILKUBE_WEBHOOK_SECRET"]
 ```
 
 ```ruby
