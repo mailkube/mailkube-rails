@@ -48,7 +48,7 @@ group :development do
   gem "rake", "13.4.2"
   gem "rbs", "4.2.0"
   gem "rubocop", "1.93.0"
-  gem "rubocop-rspec", "3.10.2"
+  gem "rubocop-rspec", "3.11.0"
   gem "steep", "2.1.0"
 end
 
