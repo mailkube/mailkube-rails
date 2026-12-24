@@ -49,7 +49,7 @@ group :development do
   gem "rbs", "4.3.0"
   gem "rubocop", "1.93.0"
   gem "rubocop-rspec", "3.11.0"
-  gem "steep", "2.1.0"
+  gem "steep", "2.2.0"
 end
 
 group :test do
